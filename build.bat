@@ -11,10 +11,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Compile icon resource
+echo Compiling resources...
+x86_64-w64-mingw32-windres app.rc -O coff -o app_res.o
+
 REM Compile
 echo Building AltWinIME...
 x86_64-w64-mingw32-g++ -std=c++17 -O2 -municode -mwindows -static ^
-    -finput-charset=UTF-8 -o AltWinIME.exe main.cpp -luser32 -lshell32 -ladvapi32
+    -finput-charset=UTF-8 -o AltWinIME.exe main.cpp app_res.o -luser32 -lshell32 -ladvapi32
 
 if errorlevel 1 (
     echo Build failed!

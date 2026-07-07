@@ -10,6 +10,7 @@ const DWORD MARKER = 0x414C574A;
 const wchar_t MUTEX_NAME[] = L"Local\\AltWinIME_Mutex";
 const wchar_t CLASS_NAME[] = L"AltWinIMEWindow";
 const UINT WM_NOTIFYICON = WM_APP + 1;
+const UINT IDI_APP_ICON = 101;
 const UINT ID_TRAY_ICON = 1;
 const UINT ID_VALID = 2001;
 const UINT ID_SWAP = 2003;
@@ -26,6 +27,7 @@ HHOOK g_keyboardHook = nullptr;
 HHOOK g_mouseHook = nullptr;
 HWND g_hwnd = nullptr;
 HANDLE g_mutex = nullptr;
+HINSTANCE g_hInstance = nullptr;
 
 // Settings (persisted in registry)
 bool g_swapEnabled = true;   // default ON
@@ -378,7 +380,7 @@ void updateTrayIcon() {
     nid.uID = ID_TRAY_ICON;
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     nid.uCallbackMessage = WM_NOTIFYICON;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    nid.hIcon = LoadIconW(g_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
 
     if (g_paused) {
         wcscpy_s(nid.szTip, L"AltWinIME (一時停止)");
@@ -496,10 +498,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, wchar_t* pCmdLine, int) {
     // Load settings from registry (creates key if needed with default values)
     loadSettings();
 
+    g_hInstance = hInstance;
+
     // Register window class
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WindowProc;
     wc.lpszClassName = CLASS_NAME;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
     RegisterClassW(&wc);
 
     // Create an invisible top-level window (not message-only, so that
@@ -532,7 +537,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, wchar_t* pCmdLine, int) {
     nid.uID = ID_TRAY_ICON;
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     nid.uCallbackMessage = WM_NOTIFYICON;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    nid.hIcon = LoadIconW(g_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
     wcscpy_s(nid.szTip, L"AltWinIME (有効)");
 
     Shell_NotifyIconW(NIM_ADD, &nid);

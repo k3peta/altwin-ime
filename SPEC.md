@@ -200,6 +200,8 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
 | ファイル | 内容 |
 |---|---|
 | `main.cpp` | 全実装(単一ファイル) |
+| `app.rc` | アプリアイコンのリソーススクリプト(`IDI_APP_ICON` = 101) |
+| `icon.ico` | タスクトレイ・実行ファイルアイコン(2色、シンプルな入れ替え矢印デザイン) |
 | `Makefile` | mingw-w64 クロスコンパイル用 |
 | `build.bat` | Windows 上で mingw-w64 (MSYS2) を使う場合のビルド |
 | `README.md` | 使い方・自動起動の設定方法・既知の制限 |
@@ -208,11 +210,12 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
 ### ビルドコマンド(正)
 
 ```
+x86_64-w64-mingw32-windres app.rc -O coff -o app_res.o
 x86_64-w64-mingw32-g++ -std=c++17 -O2 -municode -mwindows -static \
-  -finput-charset=UTF-8 -o AltWinIME.exe main.cpp -luser32 -lshell32 -ladvapi32
+  -finput-charset=UTF-8 -o AltWinIME.exe main.cpp app_res.o -luser32 -lshell32 -ladvapi32
 ```
 
-(レジストリ API 使用のため `-ladvapi32` を追加。)
+(レジストリ API 使用のため `-ladvapi32`、アイコンリソースのビルドに `windres` を追加。)
 
 ## 11. テスト観点(実装者向けチェックリスト)
 
