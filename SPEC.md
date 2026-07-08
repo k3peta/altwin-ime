@@ -24,6 +24,11 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
    | OFF | OFF | 実質的に無効(一時停止と同じ)。UI 上は許容するが特に意味のある動作はしない |
 
 4. 現在の実行ファイルパスをスタートアップ(レジストリ Run キー)に登録・解除するトグル機能を提供する。
+5. (設定 C: `LongPressStartMenu`、既定 OFF) `SwapEnabled == true` のとき、入れ替え後の論理 Win キー
+   (物理 **Alt キー**)を、他のキー・マウス操作を挟まずに 500ms 以上押し続けてから離した場合、
+   スタートメニューを開く。既定では(§9 のとおり)物理 Alt 側の単押し・長押しはスタートメニューを
+   開かない仕様だが、本設定を ON にすると長押し限定でこれを許可する。短い単押しの挙動は変化しない
+   (依然として何も起こらない)。
 
 ## 2. 動作環境・技術方式
 
@@ -45,6 +50,7 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
 |---|---|---|---|
 | `SwapEnabled` | `REG_DWORD` | `1` | 0=OFF, 非0=ON |
 | `TapEnabled` | `REG_DWORD` | `1` | 0=OFF, 非0=ON |
+| `LongPressStartMenu` | `REG_DWORD` | `0` | 0=OFF, 非0=ON |
 
 - 起動時にキーが存在しない、または値が読めない場合は既定値(両方 ON = 従来動作)を用いる。
 - メニューでトグルした直後に即座に書き込む(`RegSetValueExW`, `REG_DWORD`)。書き込み失敗は無視してよい(次回起動時に既定値に戻るのみ)。
@@ -144,6 +150,30 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
   - `tapSucceeded == false` の場合(他キーとの組み合わせ、または `TapEnabled==false`)、**ブロックせず素通し**(何も追加送出しない。down が既に素通しされているため、up も素通しすることで通常の Win ショートカット動作を維持する)。
   - いずれの場合も `winDown[side]=false`, `tapArmed[side]=false` とする。
 
+### 5.4 物理 Alt キー(`SwapEnabled == true` 時の論理 Win キー)の長押しスタートメニュー(新規)
+
+物理 Alt キーは §4.1 のとおり通常は単純な remap のみ(タップ判定なし)だが、`LongPressStartMenu == true`
+の場合に限り、以下の追加処理を行う。
+
+- 状態変数(左右独立): `altClean[side]`(down から今まで他のキーボード/マウスイベントが挟まっていないか)、
+  `altPressTime[side]`(`GetTickCount64()` による押下開始時刻)。
+- down(オートリピートでない初回のみ): `altPressTime[side] = GetTickCount64()`, `altClean[side] = true` とする。
+  論理 Win の down は §4.1 のとおり送出する。
+- 次のいずれかが発生したら該当 side の `altClean` を false にする(長押し判定を不成立にする):
+  - 反対側の物理 Alt キーのイベント
+  - 物理 Win キーのイベント(down/up とも)
+  - Win/Alt 以外の任意のキーボードイベント
+  - マウスのボタン down・ホイール回転
+  - 自プロセス送出イベント・他ソフト注入イベントは除外(§6 のとおり)
+- up: 通常どおり論理 Win の up を送出したうえで、
+  `altClean[side] == true` かつ `LongPressStartMenu == true` かつ
+  経過時間(`GetTickCount64() - altPressTime[side]`)が 500ms 以上の場合、
+  続けて Ctrl+Esc(down→down→up→up の順、`VK_CONTROL`→`VK_ESCAPE`)を送出してスタートメニューを開く。
+  - 理由: Windows は `SendInput` で注入された単独の Win キータップに対してはスタートメニューを
+    開かない仕様(意図的な OS 側の抑制)であるため、論理 Win の up だけでは長押し後でもスタートメニューは
+    開かない。Ctrl+Esc は同等の効果を持つ代替ショートカットで、注入イベントでも確実に動作する。
+  - 500ms 未満の単押しでは何も追加送出しない(従来通り無反応)。
+
 ## 6. 自己送出イベントの識別
 
 - `SendInput` 時に `KEYBDINPUT.dwExtraInfo = 0x414C574A`(マーカー)を設定する。
@@ -161,6 +191,7 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
   ---
   Win/Alt を入れ替える          [チェック: g_swapEnabled]
   1タップで変換/無変換          [チェック: g_tapEnabled]
+  長押しでスタートメニューを許可 [チェック: g_longPressStartMenuEnabled]
   ---
   スタートアップに登録          [チェック: isStartupRegistered()]
   ---
@@ -170,12 +201,13 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
   - `有効` — チェック付きトグル。オフ = 一時停止(フックは維持したまま全イベント素通し)。従来通り。
   - `Win/Alt を入れ替える` — `g_swapEnabled` をトグルし、レジストリ(§2.1)に保存する。
   - `1タップで変換/無変換` — `g_tapEnabled` をトグルし、レジストリ(§2.1)に保存する。
+  - `長押しでスタートメニューを許可` — `g_longPressStartMenuEnabled` をトグルし、レジストリ(§2.1)に保存する(§5.4)。
   - `スタートアップに登録` — `isStartupRegistered()` の否定値で `setStartupRegistered()` を呼ぶ(§2.2)。
   - `終了`
   - 各チェック項目の状態はメニュー表示のたびに現在値から再計算する(状態をメニュー側にキャッシュしない)。
 
-- トレイアイコンのダブルクリックで有効/一時停止をトグルする(従来通り、`g_swapEnabled`/`g_tapEnabled` には影響しない)。
-- **`g_swapEnabled` または `g_tapEnabled` を変更した直後**: `releaseKeys()` を呼び、保留中の論理キー押下(`winDown`/`tapArmed`/`altDown` の状態と、それに伴う Alt/Win の押しっぱなし)を解放してから設定を切り替える(一時停止・終了時と同様の「押しっぱなし防止」ルールを適用する)。
+- トレイアイコンのダブルクリックで有効/一時停止をトグルする(従来通り、`g_swapEnabled`/`g_tapEnabled`/`g_longPressStartMenuEnabled` には影響しない)。
+- **`g_swapEnabled`・`g_tapEnabled`・`g_longPressStartMenuEnabled` のいずれかを変更した直後**: `releaseKeys()` を呼び、保留中の論理キー押下(`winDown`/`tapArmed`/`altDown`/`altClean` の状態と、それに伴う Alt/Win の押しっぱなし)を解放してから設定を切り替える(一時停止・終了時と同様の「押しっぱなし防止」ルールを適用する)。
   - 既知の制限: 物理 Win または Alt キーを実際に押している最中に設定をトグルした場合、その 1 回に限り意図しない単発キー入力やスタートメニューの誤表示が起こり得る(すべてのキーが離された状態でのトグルを推奨、README に明記する)。
 - **一時停止への遷移時および終了時**: 従来通り `releaseKeys()` を呼ぶ。
 
@@ -193,7 +225,8 @@ v1.1 での変更点: 「Win/Alt 入れ替え」と「単押し IME 変換」を
 - 管理者権限で動作するウィンドウ・UAC ダイアログ・セキュアデスクトップ(ロック画面等)ではリマップが効かない。全域で効かせたい場合は本 exe を管理者として実行する。
 - `SwapEnabled==true` のとき、Alt 単押しによるメニューバーフォーカス(旧来の Windows 動作)は、論理 Alt では無変換/変換に置き換わるため使用できない(`TapEnabled==false` の場合を除く)。
 - `SwapEnabled==true` の結果、Win+L 等のショートカットは物理 Alt 側、Alt+Tab 等は物理 Win 側で入力する。`SwapEnabled==false` ではこの入れ替えは発生しない。
-- 物理 Win/Alt キーを押している最中に設定(入れ替え・タップ・一時停止)をトグルすると、その場に限り想定外の単発入力が起こることがある。
+- 物理 Win/Alt キーを押している最中に設定(入れ替え・タップ・長押しスタートメニュー・一時停止)をトグルすると、その場に限り想定外の単発入力が起こることがある。
+- `LongPressStartMenu==true` でも、長押し中に他のキー・マウス操作を挟んだ場合はスタートメニューを開かない(§5.4 の `altClean` 判定どおり)。
 
 ## 10. 成果物
 
@@ -247,6 +280,14 @@ x86_64-w64-mingw32-g++ -std=c++17 -O2 -municode -mwindows -static \
 ### `SwapEnabled=OFF, TapEnabled=OFF`
 
 - [ ] 物理キーがすべて無加工で通常動作する(一時停止と同等)
+
+### `LongPressStartMenu`(`SwapEnabled=ON` 前提)
+
+- [ ] OFF(既定)のとき、物理 Alt 単押し・長押しのいずれでもスタートメニューは開かない(従来通り)
+- [ ] ON のとき、物理 Alt を 500ms 未満で単押し→離す → 何も起こらない(従来通り)
+- [ ] ON のとき、物理 Alt を 500ms 以上単独で押し続けて離す → スタートメニューが開く
+- [ ] ON のとき、長押し中に他のキー(例: Tab)やマウスクリックを挟む → スタートメニューは開かない(通常の組み合わせ動作)
+- [ ] ON のとき、`SwapEnabled=OFF` に切り替えると本設定は影響しない(remap 自体が行われないため)
 
 ### 設定の永続化・スタートアップ
 

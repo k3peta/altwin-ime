@@ -16,7 +16,12 @@ const UINT ID_VALID = 2001;
 const UINT ID_SWAP = 2003;
 const UINT ID_TAP = 2004;
 const UINT ID_STARTUP = 2005;
+const UINT ID_LONGPRESS_STARTMENU = 2006;
 const UINT ID_EXIT = 2002;
+
+// How long the swapped Win key (physical Alt) must be held alone before
+// release is treated as a "long press" rather than a plain tap.
+const ULONGLONG LONG_PRESS_THRESHOLD_MS = 500;
 
 const wchar_t REGISTRY_PATH[] = L"Software\\AltWinIME";
 const wchar_t STARTUP_PATH[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -32,6 +37,7 @@ HINSTANCE g_hInstance = nullptr;
 // Settings (persisted in registry)
 bool g_swapEnabled = true;   // default ON
 bool g_tapEnabled = true;    // default ON
+bool g_longPressStartMenuEnabled = false;  // default OFF
 bool g_paused = false;
 
 // State: left/right independent
@@ -42,6 +48,10 @@ struct KeyState {
 
 KeyState g_state[2];  // 0=left, 1=right
 bool g_altDown[2] = {false, false};  // physical Alt key pressed (0=left, 1=right)
+
+// Long-press tracking for the physical Alt key (swapped-Win key)
+bool g_altClean[2] = {false, false};        // no other key/mouse event since down
+ULONGLONG g_altPressTime[2] = {0, 0};       // GetTickCount64() at down
 
 // Registry utilities
 DWORD readRegistryDword(HKEY root, const wchar_t* path, const wchar_t* name, DWORD defaultValue) {
@@ -126,6 +136,7 @@ void setStartupRegistered(bool enable) {
 void loadSettings() {
     g_swapEnabled = (readRegistryDword(HKEY_CURRENT_USER, REGISTRY_PATH, L"SwapEnabled", 1) != 0);
     g_tapEnabled = (readRegistryDword(HKEY_CURRENT_USER, REGISTRY_PATH, L"TapEnabled", 1) != 0);
+    g_longPressStartMenuEnabled = (readRegistryDword(HKEY_CURRENT_USER, REGISTRY_PATH, L"LongPressStartMenu", 0) != 0);
 }
 
 void saveSetting(const wchar_t* name, bool value) {
@@ -154,6 +165,12 @@ void cancelTaps() {
     g_state[1].tapArmed = false;
 }
 
+// Cancel long-press-clean state for both sides of the physical Alt key
+void cancelAltClean() {
+    g_altClean[0] = false;
+    g_altClean[1] = false;
+}
+
 // Release pressed keys
 void releaseKeys() {
     for (int i = 0; i < 2; i++) {
@@ -173,6 +190,7 @@ void releaseKeys() {
             g_altDown[i] = false;
         }
     }
+    cancelAltClean();
 }
 
 // Handle tap (SwapEnabled == true): send dummy + Alt up + IME key
@@ -228,7 +246,7 @@ LRESULT CALLBACK KeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
     // Injected by other software: never remap, but counts for tap cancel
     if (p->flags & LLKHF_INJECTED) {
-        if (!g_paused) cancelTaps();
+        if (!g_paused) { cancelTaps(); cancelAltClean(); }
         return CallNextHookEx(g_keyboardHook, nCode, wParam, lParam);
     }
 
@@ -246,6 +264,8 @@ LRESULT CALLBACK KeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
         // Any other keyboard event cancels the opposite side's tap (SPEC 5.2-3)
         g_state[1 - side].tapArmed = false;
+        // A physical Win key event also breaks long-press-clean state for both Alt sides
+        cancelAltClean();
 
         if (!keyUp) {  // Key down
             bool isAutoRepeat = g_state[side].winDown;
@@ -306,28 +326,57 @@ LRESULT CALLBACK KeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         }
     } else if (vk == 0xA4 || vk == 0xA5) {  // LAlt / RAlt
-        // Any Alt key event cancels taps (SPEC 5.2-3)
+        // Any Alt key event cancels Win-branch taps (SPEC 5.2-3)
         cancelTaps();
+
+        int side = (vk == 0xA4) ? 0 : 1;
+        // A physical Alt key event on one side breaks the other side's long-press-clean state
+        g_altClean[1 - side] = false;
 
         if (g_swapEnabled) {
             // SwapEnabled == true: remap Alt -> Win
-            int side = (vk == 0xA4) ? 0 : 1;
             if (keyUp) {
                 if (!g_altDown[side]) {
                     // Key was pressed before we started; pass through untouched
                     return CallNextHookEx(g_keyboardHook, nCode, wParam, lParam);
                 }
                 g_altDown[side] = false;
-            } else {
-                g_altDown[side] = true;
-            }
 
-            // Remap: Alt -> Win
-            DWORD winVk = (vk == 0xA4) ? 0x5B : 0x5C;
-            DWORD winScan = winVk;
-            BOOL winExt = TRUE;
-            sendKey(winVk, winScan, winExt, keyUp);
-            return 1;  // Block
+                bool longPress = g_altClean[side] && g_longPressStartMenuEnabled &&
+                                  (GetTickCount64() - g_altPressTime[side] >= LONG_PRESS_THRESHOLD_MS);
+                g_altClean[side] = false;
+
+                // Remap: Alt -> Win (release logical Win)
+                DWORD winVk = (vk == 0xA4) ? 0x5B : 0x5C;
+                DWORD winScan = winVk;
+                BOOL winExt = TRUE;
+                sendKey(winVk, winScan, winExt, TRUE);
+
+                if (longPress) {
+                    // Windows suppresses the Start Menu for a lone injected Win tap;
+                    // Ctrl+Esc is the reliable synthetic equivalent.
+                    sendKey(0x11, 0x1D, FALSE, FALSE);  // VK_CONTROL down
+                    sendKey(0x1B, 0x01, FALSE, FALSE);  // VK_ESCAPE down
+                    sendKey(0x1B, 0x01, FALSE, TRUE);   // VK_ESCAPE up
+                    sendKey(0x11, 0x1D, FALSE, TRUE);   // VK_CONTROL up
+                }
+                return 1;  // Block
+            } else {
+                bool isAutoRepeat = g_altDown[side];
+                g_altDown[side] = true;
+
+                if (!isAutoRepeat) {
+                    g_altPressTime[side] = GetTickCount64();
+                    g_altClean[side] = true;
+                }
+
+                // Remap: Alt -> Win (send logical Win down)
+                DWORD winVk = (vk == 0xA4) ? 0x5B : 0x5C;
+                DWORD winScan = winVk;
+                BOOL winExt = TRUE;
+                sendKey(winVk, winScan, winExt, FALSE);
+                return 1;  // Block
+            }
         } else {
             // SwapEnabled == false: pass through (don't remap)
             return CallNextHookEx(g_keyboardHook, nCode, wParam, lParam);
@@ -335,6 +384,7 @@ LRESULT CALLBACK KeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
     } else {
         // Other key: cancel tap
         cancelTaps();
+        cancelAltClean();
         return CallNextHookEx(g_keyboardHook, nCode, wParam, lParam);
     }
 }
@@ -367,6 +417,7 @@ LRESULT CALLBACK MouseHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
     if (isButtonOrWheel) {
         cancelTaps();
+        cancelAltClean();
     }
 
     return CallNextHookEx(g_mouseHook, nCode, wParam, lParam);
@@ -422,6 +473,11 @@ void showContextMenu() {
     if (g_tapEnabled) flags |= MF_CHECKED;
     AppendMenuW(hMenu, flags, ID_TAP, L"1タップで変換/無変換");
 
+    // "長押しでスタートメニューを許可" checkbox
+    flags = MF_STRING;
+    if (g_longPressStartMenuEnabled) flags |= MF_CHECKED;
+    AppendMenuW(hMenu, flags, ID_LONGPRESS_STARTMENU, L"長押しでスタートメニューを許可");
+
     // Separator
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 
@@ -469,6 +525,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             releaseKeys();
             g_tapEnabled = !g_tapEnabled;
             saveSetting(L"TapEnabled", g_tapEnabled);
+            return 0;
+        } else if (cmd == ID_LONGPRESS_STARTMENU) {
+            releaseKeys();
+            g_longPressStartMenuEnabled = !g_longPressStartMenuEnabled;
+            saveSetting(L"LongPressStartMenu", g_longPressStartMenuEnabled);
             return 0;
         } else if (cmd == ID_STARTUP) {
             bool currentState = isStartupRegistered();
